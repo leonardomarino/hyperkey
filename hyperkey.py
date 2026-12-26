@@ -31,7 +31,7 @@ import gc
 import ssl
 import argparse
 from getpass import getpass
-from urllib.request import urlopen
+from urllib.request import build_opener, HTTPSHandler, HTTPRedirectHandler
 from urllib.error import URLError, HTTPError
 from io import BytesIO
 
@@ -50,13 +50,24 @@ SAFE_SYMBOLS = '#@$%^!*+=_'
 # Green (15) = 32MB, Yellow (16) = 64MB, Red (17) = 128MB.
 #
 # secure=False: Stop adding character class after minimum quota met
-# secure=True:  Continue sampling all character classes throughout generation
+# secure=True:  Keep sampling all character classes throughout generation
+#               (symbols only until all SAFE_SYMBOLS are used; each appears at most once)
 POLICIES = {
     "green": (14, 2, 2, 1, 15, False),
     "yellow": (20, 4, 4, 2, 16, True),
     "red": (32, 8, 6, 4, 17, True),
     "legacy": (8, 2, 2, 1, 15, False)
 }
+
+
+
+class HTTPSOnlyRedirectHandler(HTTPRedirectHandler):
+    """Refuse redirects to anything other than HTTPS (urllib allows http/ftp by default)."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.lower().startswith("https://"):
+            raise HTTPError(newurl, code, "Redirect to non-HTTPS URL blocked", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
 
 # --- Cryptographic Core ---
 
@@ -73,8 +84,10 @@ class CryptoRNG:
     
     This is safe because:
     - Single-use RNG instance per password generation
-    - Minimal keystream consumption (<1KB typically)
-    - No risk of counter wraparound (would need >256GB)
+    - Minimal keystream consumption (<1KB per attempt)
+    - The initial counter comes from HKDF and is effectively random, so it
+      may start near 2^32 and wrap early; for a single-use deterministic
+      keystream this is harmless.
     """
     def __init__(self, master_secret):
         # Expand master secret into Key (32 bytes) and Nonce (16 bytes)
@@ -106,9 +119,10 @@ class CryptoRNG:
         """
         Unbiased secure random number in range [start, stop).
         
-        Uses optimized rejection sampling that only rejects values
-        in the incomplete final "bucket" rather than all values >= width.
-        This reduces rejection rate from up to 50% to typically <1%.
+        Uses rejection sampling that only rejects values in the incomplete
+        final "bucket" rather than all values >= width. Rejection probability
+        is (256^bytes mod width) / 256^bytes, e.g. ~8.6% for width 26,
+        ~2.3% for width 10, ~0.4% for width 5.
         """
         width = stop - start
         if width <= 0:
@@ -173,6 +187,13 @@ def pwgen(policy, rng, max_iterations=100000):
     The generation logic distinguishes between:
     - Minimum requirements: Each character class must appear at least N times
     - Secure mode: If enabled, continues sampling all classes after minimums met
+      (symbols only while unused SAFE_SYMBOLS remain)
+
+    Classes are tried in order (symbol, uppercase, numeric) and the first hit
+    wins, so with every class eligible the per-character odds are about
+    10% symbol, 18% uppercase, 14.4% numeric, 57.6% lowercase. Candidates
+    missing a minimum are discarded and regenerated (for "red" roughly
+    1 in 100 candidates is accepted).
     
     Args:
         policy: Tuple of (length, uppercase, numeric, symbols, cost_power, secure)
@@ -207,6 +228,7 @@ def pwgen(policy, rng, max_iterations=100000):
             
             # Probabilistic selection with rejection sampling
             # Symbols: 10% chance when eligible AND unused symbols available
+            # (each check below only runs if the previous ones missed)
             if can_add_symbol and available_symbols and rng.randrange(0, 10) == 9:
                 chosen_symbol = rng.choice(available_symbols)
                 password_chars.append(chosen_symbol)
@@ -214,13 +236,13 @@ def pwgen(policy, rng, max_iterations=100000):
                 count_symbols += 1
                 continue
             
-            # Uppercase: 20% chance when eligible
+            # Uppercase: 20% of the remaining 90% (~18% overall) when eligible
             if can_add_upper and rng.randrange(0, 5) == 4:
                 password_chars.append(rng.choice(string.ascii_uppercase))
                 count_upper += 1
                 continue
             
-            # Numeric: 20% chance when eligible
+            # Numeric: 20% of the remaining 72% (~14.4% overall) when eligible
             if can_add_numeric and rng.randrange(0, 5) == 4:
                 password_chars.append(rng.choice(string.digits))
                 count_numeric += 1
@@ -364,7 +386,9 @@ Policies:
             if not filename.startswith("https://"):
                 filename = "https://" + filename[8:]  # Replace HTTPS:// with https://
 
-            with urlopen(filename, context=ssl_context) as response:
+            opener = build_opener(HTTPSHandler(context=ssl_context),
+                                  HTTPSOnlyRedirectHandler())
+            with opener.open(filename) as response:
                 seed_data = BytesIO(response.read())
         else:
             with open(filename, "rb") as file_handle:
@@ -465,7 +489,8 @@ Policies:
         for val in sensitive_values:
             secure_zero(val)
         
-        # Delete references to immutable secrets
+        # Delete references to immutable secrets (best effort: deletion
+        # stops at the first name that was never assigned)
         try:
             del k1, k2, master_secret, seed_digest, seed_content
         except UnboundLocalError:

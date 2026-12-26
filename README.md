@@ -17,7 +17,7 @@ If you lose your database in a traditional manager, you lose your passwords. Wit
     * **Hashing:** Uses **SHA-3-512** for seed file hashing and **HMAC-SHA-3-512** for entropy mixing.
     * **DRBG:** Replaces Python's standard random generator with a **ChaCha20 Stream Cipher** seeded via **HKDF-SHA-3-512**.
     * **Domain Separation:** Service and passphrase keys are derived independently with tagged inputs.
-* **Deterministic:** The same inputs (*Seed File + Service Name + Passphrase*) always produce the exact same password.
+* **Deterministic:** The same inputs (*Seed File + Policy + Service Name + Passphrase*) always produce the exact same password. Changing the policy changes the password.
 * **Stateless:** No database file to sync, back up, or lose.
 * **Cross-Platform:** Works on macOS (Apple Silicon optimized), Linux, and Windows.
 * **Secure Policies:** Pre-defined complexity rules (Green, Yellow, Red) to match different security needs.
