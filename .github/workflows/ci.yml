@@ -9,8 +9,9 @@ on:
 
 jobs:
   build:
-    # Use a fresh Ubuntu environment for each job
-    runs-on: ubuntu-latest
+    # Ubuntu 26.04 lacks prebuilt Python 3.8 artifacts in actions/python-versions;
+    # pin 24.04 so the 3.8/3.10/3.12 matrix remains installable.
+    runs-on: ubuntu-24.04
     
     # Test against multiple Python versions concurrently
     strategy:
